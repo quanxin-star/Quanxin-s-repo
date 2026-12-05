@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "Emotion",
+    "description": "Promote (+) and suppress (-) binary signals combine into emotions; each turn accumulates into a long-term feel.",
+    "detail": "docs/DETAIL.md"
+  },
+  "status": {
+    "label": "Emotion bar",
+    "expandedTitle": "Right now"
+  }
+}

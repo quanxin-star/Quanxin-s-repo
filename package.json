@@ -1,0 +1,48 @@
+{
+  "name": "dsh-emotion",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "情绪与情感：促进(+)与抑制(-)两个信号排成节奏是情绪，一段段情绪长成有对象、能联立的情感网",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/graph.js",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "docs/DETAIL.md",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "icon": "icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "emotion",
+    "affect",
+    "memory",
+    "persona"
+  ],
+  "license": "MIT"
+}

@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "情绪",
+    "description": "促进（+）与抑制（-）的二值信号排列组合成情绪；一段段情绪累积成情感。",
+    "detail": "docs/DETAIL.md"
+  },
+  "status": {
+    "label": "情绪条",
+    "expandedTitle": "此刻"
+  }
+}
