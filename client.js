@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
 .emt-dash-fill{height:100%;border-radius:2px;transition:width .4s ease,background .4s ease}
 .emt-feel{white-space:nowrap;font-weight:600;color:var(--dsw-alias-label-primary)}
 .emt-age{white-space:nowrap;margin-left:4px;font-size:11px;opacity:.55;color:var(--dsw-alias-label-secondary)}
+.emt-scope{white-space:nowrap;margin-left:auto;margin-right:10px;font-size:11px;opacity:.55;color:var(--dsw-alias-label-secondary)}
 .emt-mood{white-space:nowrap;opacity:.8}
 .emt-caret{opacity:.6;font-size:10px;transform:rotate(0deg);transition:transform .15s ease}
 .emt-caret.on{transform:rotate(180deg)}
@@ -228,6 +229,10 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'emt-head' },
             h('span', { className: 'emt-head-t' }, '情绪 · 情感'),
+            // 情绪只算这一段对话，情感是跨对话的——不标出来，人会以为换个人聊也带着上回的火气。
+            (数据?.session?.count || 0) > 1
+              ? h('span', { className: 'emt-scope' }, `本段 · 共 ${数据.session.count} 段`)
+              : null,
             h('button', {
               className: 'emt-x',
               title: '收起（或按 Esc / 点外面）',

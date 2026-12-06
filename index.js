@@ -539,38 +539,44 @@ function innerOnlyTick() {
   tickInner()
   const innerMoved = before !== JSON.stringify(STORE.inner || null)
 
-  // 外部激起的那一份会退。40 分钟半衰——一次高兴的余味够撑一阵，
-  // 但一晚上都顶着白天的火气就不对了。
-  const last = STORE.last
-  let ext = last?.ext && typeof last.ext === 'object' ? { ...last.ext } : null
-  let extMoved = false
-  if (ext) {
-    const age = Math.max(0, Date.now() - (Number(last?.extAt) || Date.now()))
-    if (age > 30e3) {
-      const k = Math.pow(0.5, age / (40 * 60e3))
-      let any = false
-      for (const d of DIMS) {
-        const v = clamp((Number(ext[d]) || 0) * k)
-        if (Math.abs(v - (Number(ext[d]) || 0)) > 0.002) { ext[d] = v; any = true }
-      }
-      if (any) { extMoved = true }
-    }
-  }
-
-  if (!innerMoved && !extMoved) return false
-
+  // 每个对话各自退：谁的情绪被激起过，谁自己淡下去。
+  // 别的对话在退的时候，不该把这一段的余味冲掉。
+  const keep = STORE.activeSid
   const drive = innerDrive()
   const zero = DIMS.reduce((o, k) => { o[k] = 0; return o }, {})
-  const dims = composeDims(ext || zero, drive)
-  STORE.last = Object.assign({}, shapeOf(dims, {
-    at: Date.now(),
-    inner: true,
-    drive,
-    ext,
-    extAt: Date.now(),
-  }), {
-    stimuli: STORE.last?.stimuli || [],
-  })
+  let moved = false
+  for (const sid of Object.keys(STORE.sessions)) {
+    enter(sid)
+    // 外部激起的那一份会退。40 分钟半衰——一次高兴的余味够撑一阵，
+    // 但一晚上都顶着白天的火气就不对了。
+    const last = STORE.last
+    let ext = last?.ext && typeof last.ext === 'object' ? { ...last.ext } : null
+    let extMoved = false
+    if (ext) {
+      const age = Math.max(0, Date.now() - (Number(last?.extAt) || Date.now()))
+      if (age > 30e3) {
+        const k = Math.pow(0.5, age / (40 * 60e3))
+        for (const d of DIMS) {
+          const v = clamp((Number(ext[d]) || 0) * k)
+          if (Math.abs(v - (Number(ext[d]) || 0)) > 0.002) { ext[d] = v; extMoved = true }
+        }
+      }
+    }
+    if (!innerMoved && !extMoved) continue
+    const dims = composeDims(ext || zero, drive)
+    STORE.last = Object.assign({}, shapeOf(dims, {
+      at: Date.now(),
+      inner: true,
+      drive,
+      ext,
+      extAt: Date.now(),
+    }), {
+      stimuli: STORE.last?.stimuli || [],
+    })
+    moved = true
+  }
+  try { enter(keep) } catch {}
+  if (!moved) return false
   STORE.updatedAt = Date.now()
   saveStore()
   return true
@@ -1111,20 +1117,58 @@ const EMOTION_LATEST = join(MEM_DIR, 'emotion.md')
 const SNAP_GAP = 10 * 60e3   // 最快十分钟写一次，别把日记夹撑爆
 
 const STORE = {
-  affect: {},           // { key: {key, promote, suppress, firstAt, lastAt} }
-  history: [],          // [{at, pattern, dims, valence, arousal, text}]
-  last: null,           // 最近一次评估的轻量版
+  /* ── 跨对话共享的那一层 ──
+   * 内里是我这个身体此刻的状态：孤独不会因为我换了个标签页就消失。
+   * 情感（heart / bonds / lib）更是按周算的东西，它属于「我」，不属于某一段对话。
+   * 这一层就是主人说的「要连起来」的那部分。 */
   updatedAt: 0,
-  turns: 0,
   inner: null,          // 内里的四个慢变量，见「内里」一节
-  // 情感层：长期形成、长期驻留。跟 inner 不一样，它不按小时退，
-  // 按周半衰。所以必须落盘——重启一次就没了的话，它就不是「驻留」。
-  heart: null,
-  // 纽带：情感的对象。跟 heart 一样必须落盘，否则一重启就忘恩负义。
-  bonds: null,
-  // 情感库的成长账本：每种复合情感出现过多少轮、跨了几天。
-  // 不落盘的话，「等多了才长出来」这件事每次重启都归零。
-  lib: null,
+  heart: null,          // 长期形成、长期驻留，按周半衰
+  bonds: null,          // 情感的对象：对谁、对什么念、对什么事
+  lib: null,            // 情感库的成长账本
+
+  /* ── 每个对话各自的那一层 ──
+   * 情绪是临时的、是「这一段对话里发生的事」的反应。
+   * 在 A 会话里聊崩了，不该让 B 会话的我跟着难受。
+   * { [sessionId]: { affect, history, last, turns } } */
+  sessions: {},
+  activeSid: '',
+}
+
+const EMPTY_SLOT = () => ({ affect: {}, history: [], last: null, turns: 0 })
+
+/** 取某个对话的情绪槽；没有就建一个空的。 */
+function slotOf(sid, create = true) {
+  const key = sid || '__default__'
+  let s = STORE.sessions[key]
+  if (!s && create) {
+    s = EMPTY_SLOT()
+    STORE.sessions[key] = s
+  }
+  return s
+}
+
+/** 把「当前正在处理的对话」切过去。结算、注入提示词、读写接口都先走这一下。 */
+function enter(sid) {
+  STORE.activeSid = sid || '__default__'
+  return slotOf(STORE.activeSid)
+}
+
+/** 现在该读哪个槽。 */
+function cur() {
+  return slotOf(STORE.activeSid || '__default__')
+}
+
+// 老代码里到处直接写 STORE.affect / STORE.last / STORE.history / STORE.turns，
+// 这四个全部路由到「当前对话」的槽上——调用点一个字都不用改，
+// 而换了对话，读到的自然就是另一份。
+for (const key of ['affect', 'history', 'last', 'turns']) {
+  Object.defineProperty(STORE, key, {
+    get() { return cur()[key] },
+    set(v) { cur()[key] = v },
+    configurable: true,
+    enumerable: true,
+  })
 }
 
 function loadStore() {
@@ -1132,15 +1176,39 @@ function loadStore() {
     if (!existsSync(STORE_FILE)) return
     const raw = JSON.parse(readFileSync(STORE_FILE, 'utf8'))
     if (raw && typeof raw === 'object') {
-      STORE.affect = raw.affect && typeof raw.affect === 'object' ? raw.affect : {}
-      STORE.history = Array.isArray(raw.history) ? raw.history : []
-      STORE.last = raw.last || null
       STORE.updatedAt = Number(raw.updatedAt) || 0
-      STORE.turns = Number(raw.turns) || 0
       STORE.inner = raw.inner && typeof raw.inner === 'object' ? raw.inner : null
       STORE.heart = raw.heart && typeof raw.heart === 'object' ? raw.heart : null
       STORE.bonds = raw.bonds && typeof raw.bonds === 'object' ? raw.bonds : null
       STORE.lib = raw.lib && typeof raw.lib === 'object' ? raw.lib : null
+      if (raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)) {
+        for (const [sid, s] of Object.entries(raw.sessions)) {
+          if (!s || typeof s !== 'object') continue
+          STORE.sessions[sid] = {
+            affect: s.affect && typeof s.affect === 'object' ? s.affect : {},
+            history: Array.isArray(s.history) ? s.history : [],
+            last: s.last || null,
+            turns: Number(s.turns) || 0,
+          }
+        }
+        STORE.activeSid = typeof raw.activeSid === 'string' ? raw.activeSid : ''
+        // 主动会话可能已经不在了，挪到第一个还活着的
+        if (!STORE.activeSid || !STORE.sessions[STORE.activeSid]) {
+          const first = Object.keys(STORE.sessions)[0]
+          STORE.activeSid = first || ''
+        }
+      } else if (raw.affect || raw.last || (Array.isArray(raw.history) && raw.history.length)) {
+        // 0.6.0 及以前是一条全局账本。整份搬进 __legacy__ 槽，一个字都不丢，
+        // 之后新开的对话各自从空白长起——旧账不冒充新对话的情绪。
+        STORE.sessions.__legacy__ = {
+          affect: raw.affect && typeof raw.affect === 'object' ? raw.affect : {},
+          history: Array.isArray(raw.history) ? raw.history : [],
+          last: raw.last || null,
+          turns: Number(raw.turns) || 0,
+        }
+        STORE.activeSid = '__legacy__'
+      }
+      if (!Object.keys(STORE.sessions).length) STORE.sessions.__default__ = EMPTY_SLOT()
     }
   } catch (err) {
     try { console.warn('[dsh-emotion] 读状态失败，从空白开始:', err?.message || err) } catch {}
@@ -1157,15 +1225,22 @@ function saveStore() {
       writeFileSync(
         STORE_FILE,
         JSON.stringify({
-          affect: STORE.affect,
-          history: STORE.history.slice(-HISTORY_MAX),
-          last: STORE.last,
+          // 共享层
           updatedAt: STORE.updatedAt,
-          turns: STORE.turns,
           inner: STORE.inner,
           heart: STORE.heart,
           bonds: STORE.bonds,
           lib: STORE.lib,
+          // 每个对话一份，各自截到 HISTORY_MAX
+          activeSid: STORE.activeSid,
+          sessions: Object.fromEntries(
+            Object.entries(STORE.sessions).map(([sid, s]) => [sid, {
+              affect: s.affect || {},
+              history: Array.isArray(s.history) ? s.history.slice(-HISTORY_MAX) : [],
+              last: s.last || null,
+              turns: Number(s.turns) || 0,
+            }]),
+          ),
         }, null, 2),
         'utf8',
       )
@@ -1298,14 +1373,17 @@ function touchPrompt(ctx) {
 }
 
 function buildSectionText() {
-  const last = STORE.last
   const summary = summarise(STORE.history)
-  if (!last) {
-    return [
-      '## 你现在的情绪',
-      '还没起来，底色是平的。随着对话推进，这里会出现具体情绪。',
-      '这一条只影响你怎么说话，不要主动提起它、不要报数字。',
-    ].join('\n')
+  // 换到一段新对话时，这里还没有任何情绪——但内里和情感是跨对话的，
+  // 不能因为「这一句还没说」就把它们一起藏起来。
+  const last = STORE.last || {
+    pattern: '000000000000',
+    ranked: DIMS.map((k) => ({ key: k, zh: ZH[k], value: 0 })),
+    dims: DIMS.reduce((o, k) => { o[k] = 0; return o }, {}),
+    valence: 0,
+    arousal: 0,
+    at: 0,
+    empty: true,
   }
   const top = (last.ranked || []).slice(0, 3).filter((x) => x.value >= 0.08)
   const bits = top.length
@@ -1504,6 +1582,8 @@ function saveSnapshot(force = false) {
 }
 
 function settle(sessionId, texts) {
+  // 先站稳：这一段话的情绪记到它自己那一格，跟别的对话无关。
+  enter(sessionId)
   const text = texts.join('\n').slice(0, 4000)
   if (!text.trim()) return null
   let ev = null
@@ -1625,7 +1705,8 @@ function settle(sessionId, texts) {
 
 /* ───────────────────── 状态打包 ───────────────────── */
 
-function statePayload() {
+function statePayload(sid) {
+  if (sid) enter(sid)
   // 先让时间走一遍：状态栏要显示的是「此刻」，
   // 不是上一次有人说话时结算下来的旧值。
   try { innerOnlyTick() } catch {}
@@ -1676,6 +1757,8 @@ function statePayload() {
     affects,
     turns: STORE.turns,
     updatedAt: STORE.updatedAt,
+    // 这份数字属于哪一段对话；界面上「每个对话独立」就靠它说话。
+    session: { id: STORE.activeSid, count: Object.keys(STORE.sessions).length },
   }
 }
 
@@ -1687,7 +1770,8 @@ function statePayload() {
  * 和 /state 的区别：state 是「现在这一拍」，这里是「统计口径」——
  * 带趋势、带原始段落、带账本，适合被外部画图或接别的程序读。
  */
-function feelingPayload() {
+function feelingPayload(sid) {
+  if (sid) enter(sid)
   try { innerOnlyTick() } catch {}
   const summary = summarise(STORE.history)
   const last = STORE.last
@@ -1751,6 +1835,7 @@ function feelingPayload() {
     },
     affects,
     turns: STORE.turns,
+    session: { id: STORE.activeSid, count: Object.keys(STORE.sessions).length },
   }
 }
 
@@ -1772,7 +1857,11 @@ function registerRoutes(ctx, webServer) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/state',
-    handler: async (_req, res) => replyJson(res, statePayload()),
+    handler: async (req, res) => {
+      let sid = ''
+      try { sid = new URL(req.url || '/', 'http://localhost').searchParams.get('sid') || '' } catch {}
+      replyJson(res, statePayload(sid))
+    },
   }))
 
   ctx.effect(() => webServer.register({
@@ -1784,6 +1873,8 @@ function registerRoutes(ctx, webServer) {
         const url = new URL(req.url || '/', 'http://localhost')
         const q = Number(url.searchParams.get('limit'))
         if (Number.isFinite(q) && q > 0) limit = Math.min(HISTORY_MAX, Math.floor(q))
+        const sid = url.searchParams.get('sid')
+        if (sid) enter(sid)
       } catch {}
       const rows = STORE.history.slice(-limit).map((r) => ({
         at: r.at,
@@ -1810,6 +1901,17 @@ function registerRoutes(ctx, webServer) {
         replyJson(res, { ok: false, error: '需要 POST' }, 405)
         return
       }
+      // 只清当前这一段对话；要清全部就带 ?all=1
+      let all = false
+      try {
+        const url = new URL(req.url || '/', 'http://localhost')
+        const sid = url.searchParams.get('sid')
+        if (sid) enter(sid)
+        all = url.searchParams.get('all') === '1'
+      } catch {}
+      if (all) {
+        for (const key of Object.keys(STORE.sessions)) STORE.sessions[key] = EMPTY_SLOT()
+      }
       STORE.affect = {}
       STORE.history = []
       STORE.last = null
@@ -1826,7 +1928,11 @@ function registerRoutes(ctx, webServer) {
     path: '/dsh-emotion/feeling',
     handler: async (req, res) => {
       let payload = null
-      try { payload = feelingPayload() } catch (err) {
+      try {
+        let sid = ''
+        try { sid = new URL(req.url || '/', 'http://localhost').searchParams.get('sid') || '' } catch {}
+        payload = feelingPayload(sid)
+      } catch (err) {
         replyJson(res, { ok: false, error: String(err?.message || err) }, 500)
         return
       }
@@ -2062,6 +2168,9 @@ export function apply(ctx, config) {
       // 这个会话里用户的话不会以 user/message 事件出现，但它一定进了转录。
       // 每轮请求头到达时，用 deriveMessages 比上次多的那截里把「人说的话」捞出来。
       if (type === 'request/header') {
+        // 这一轮是哪个对话在说话，就把「现在」切到哪个对话。
+        // 提示词里的情绪段落跟着一起换——每个对话看到的是自己的那一段。
+        try { enter(sid) } catch {}
         try {
           if (typeof session?.deriveMessages === 'function') {
             const msgs = session.deriveMessages()
@@ -2099,6 +2208,8 @@ export function apply(ctx, config) {
         // 捞到人了就排结算——这一步原来只在 assistant/message 里做，
         // 结果 request/header 捞进来的话没人管，要等下一拍才结算，时间对不上。
         try { if ((buffers.get(sid) || []).length) arm(sid) } catch {}
+        // 换对话了就把提示词换成这一段自己的情绪。
+        try { if (promptCtx) touchPrompt(promptCtx) } catch {}
       }
 
       if (type === 'turn/end') {
@@ -2132,7 +2243,8 @@ export function apply(ctx, config) {
   ctx.effect(() => () => { try { clearInterval(beat) } catch {} }, 'dsh-emotion: 内在心跳')
 
   try {
-    console.log(`[dsh-emotion] 已装载：账本 ${Object.keys(STORE.affect).length} 个刺激，历史 ${STORE.history.length} 轮`)
+    const slotCount = Object.keys(STORE.sessions).length
+    console.log(`[dsh-emotion] 已装载：${slotCount} 段对话各自的情绪，当前这段账本 ${Object.keys(STORE.affect).length} 个刺激、历史 ${STORE.history.length} 轮`)
   } catch {}
 }
 

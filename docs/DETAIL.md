@@ -570,22 +570,64 @@ if (event.type === 'user/message') buffers.get(sid).push(text)
 
 ### 13.1 `STORE` 里必须落盘的东西
 
-漏一个就等于「一重启全没了」：
+漏一个就等于「一重启全没了」。0.7.0 起分两层存：
 
 ```
-affect   账本
-history  历史
-last     此刻（含 ext / extAt）
-inner    内里四变量
-heart    情感层
-bonds    纽带
-lib      情感库
-turns    轮数
+共享层（所有对话一份）
+  inner    内里四变量
+  heart    情感层
+  bonds    纽带
+  lib      情感库
+
+每对话一层（sessions[sid]，0.7.0 起）
+  affect   账本
+  history  历史
+  last     此刻（含 ext / extAt）
+  turns    轮数
 ```
 
 `loadStore()` 和 `saveStore()` 都要带全。
 「heart 忘了存」这个 bug 真犯过一次，导致情感一重启就归零，
 看起来像「不驻留」——其实是没存。
+
+### 13.2 为什么分槽存，以及访问器
+
+情绪是临时的，情感是长期驻留的 —— 这条设计原则落到存储上，就必须分槽：
+
+```js
+const STORE = {
+  updatedAt: 0, inner: null, heart: null, bonds: null, lib: null,   // 共享
+  sessions: {}, activeSid: '',                                      // 每对话
+}
+const EMPTY_SLOT = () => ({ affect: {}, history: [], last: null, turns: 0 })
+
+function cur() { return slotOf(STORE.activeSid || '__default__') }
+for (const key of ['affect', 'history', 'last', 'turns']) {
+  Object.defineProperty(STORE, key, {
+    get() { return cur()[key] }, set(v) { cur()[key] = v },
+    configurable: true, enumerable: true,
+  })
+}
+```
+
+**为什么用访问器而不是改调用点**：这四个字段在全文件里有八十多处读写，
+一个个改成 `slotOf(sid).affect` 既容易漏，也会让代码变得难读。
+装上访问器之后，`STORE.affect` 这个写法一个字不用动，
+只要保证「进到哪个对话之前先 `enter(sid)`」。
+
+`enter(sid)` 的调用点只有四处：
+`settle(sessionId, ...)` 第一行、`statePayload(sid)`、`feelingPayload(sid)`、
+以及 `request/header` 事件里（每轮请求前把 activeSid 切到发请求的那个对话，
+提示词段落跟着换）。
+
+**旧数据怎么办**：0.6.0 及以前是单层结构（`{affect, history, last, turns, inner, heart, ...}`）。
+升级后这四个字段整份搬进 `__legacy__` 槽 —— 不删，也不冒充新对话的情绪。
+再补一处：`buildSectionText()` 遇到「这一面还没有情绪」时，不能直接 return，
+否则新对话连内里和情感都看不见；给它一个空的 `last` 默认对象走正常流程，
+情绪是平的，但底子照常显示。
+
+**一个顺带的好处**：`innerOnlyTick()` 改成遍历所有槽各退各的外部残量
+（`last.ext` 按 40 分钟半衰），换对话不会让别的对话的残量冻住。
 
 ---
 
