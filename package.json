@@ -1,6 +1,6 @@
 {
   "name": "dsh-emotion",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "type": "module",
   "description": "情绪与情感：促进(+)与抑制(-)两个信号排成节奏是情绪，一段段情绪长成有对象、能联立的情感网",

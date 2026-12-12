@@ -232,6 +232,13 @@ plugin_manager install_bundle target=<本目录绝对路径>
 | `GET /dsh-emotion/feeling` | **情感统计端口**：此刻的情感 + 分段 + 趋势 + 同时立着的 + 长到哪一步 |
 | `POST /dsh-emotion/reset` | 清空账本与历史（调试用） |
 
+**这几条路由是要过准入的。** 它们挂在 DSH 的 `webServer` 上，默认谁都能打；插件用宿主的
+`connection.requestRejection()` 走一遍 DSH 自己的 Host / Origin 校验和浏览器凭据校验，
+通不过就按它给的状态码回绝（通常是 401 或 403），也不发 CORS 头。
+所以面板里同源的 `fetch` 能过，浏览器里随便一个网页打过来过不去——
+免得你开着别的页面，那边就能读到这台机器上的心情账本。
+需要 `connection` 服务（DSH 自带）；拿不到时路由直接回 403，不降级放行。
+
 `/dsh-emotion/feeling` 是给外面做统计用的，返回：
 
 ```jsonc

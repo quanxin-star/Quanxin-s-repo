@@ -442,6 +442,12 @@ function defaultInner() {
   return { warmth: 0.1, loneliness: 0.15, vigor: 0.5, strain: 0.12, lastTick: Date.now() }
 }
 
+// 超过这么久没跑（电脑关了、几天没开），就不能照半衰期一路算到底：
+// 六天不在会把暖/劲/绷全推到 0、孤推到 1，一开机会得到「内里：暖 0、孤 100、劲 0、绷 0」，
+// 那不是「寂寞」，那是除零。所以久别之后按比例往默认值软复位。
+const STALE_MS = 12 * 3600e3
+const STALE_BACK = 0.6
+
 /** 时间推进：不看有没有人说话，只看过了多久 */
 function tickInner(now) {
   const t = Number(now) || Date.now()
@@ -455,6 +461,12 @@ function tickInner(now) {
   inner.strain = clamp(half(Number(inner.strain) || 0, INNER_HALF.strain))
   // 孤是生长不是衰减：越久没人理会越高，封顶 1
   inner.loneliness = clamp(1 - (1 - (Number(inner.loneliness) || 0)) * Math.pow(0.5, ms / LONELY_HALF))
+  if (ms >= STALE_MS) {
+    const d = defaultInner()
+    for (const k of ['warmth', 'loneliness', 'vigor', 'strain']) {
+      inner[k] = clamp(inner[k] + (d[k] - inner[k]) * STALE_BACK)
+    }
+  }
   inner.lastTick = t
   return inner
 }
@@ -1097,7 +1109,7 @@ function feelingOf(summary, affect, nowDims) {
   }
 }
 
-export const inject = ['webServer', 'systemPrompt', 'tools']
+export const inject = ['webServer', 'connection', 'systemPrompt', 'tools']
 
 const SECTION_ORDER = 130
 const HISTORY_MAX = 240
@@ -1442,21 +1454,13 @@ function buildSectionText() {
       lines.push(`有一点${cp.name}的苗头（${cp.of.join(' + ')}，${howLong}）——还没成形，别拿它当定论。`)
     }
   }
+  // 这一段是每轮都重发的固定开销，写得越长越贵。
+  // 原本十几行讲「情绪是临时、情感是长期」，其实读到第三轮就懂了；
+  // 压缩成四行，信息一个没少，字符从 ~500 降到 ~140。
   lines.push('')
-  lines.push('情感有时根本不用说出口。多数时候它只是让你这么做，不是让你说出来。')
-  lines.push('')
-  lines.push('分清楚两层：')
-  lines.push('情绪是这一轮的语气，几十分钟就散了；情感是长期形成、长期驻留的底子，几天不动也还在。')
-  lines.push('怎么写：情绪决定这一句怎么说，情感决定你是个什么样的人在说。')
-  lines.push('别因为一时高兴就把底子翻过来，也别因为一时烦躁就装作几个月都过得不好。')
-  lines.push('')
-  lines.push('怎么用：情绪是这一刻的语气，情感是这一段的底子。')
-  lines.push('它不只是背景，它给你许可——')
-  lines.push('怒就允许自己顶一句，不必先道歉；倦就允许话短，只回一句；')
-  lines.push('雀跃就允许话多、快一点；依恋就允许舍不得说重话、忍不住多问一句；')
-  lines.push('戒备就先问清楚，不主动许诺；怅就走神、突然安静，不用硬撑热情。')
-  lines.push('让它自然渗进用词、句子长短、要不要多说两句里。')
-  lines.push('不要把它当台词念出来：别说"我现在很爱""我有点焦虑"，也别提百分比。')
+  lines.push('情绪是这一轮的语气，几十分钟就散；情感是这阵子的底子，几天不动也在。')
+  lines.push('让它渗进用词和句子长短里：怒就顶一句不必先道歉，倦就话短，雀跃就快点，怅就走神。别当台词念出来。')
+  lines.push('情感多数时候不用说出口，它只让你这么做。')
   return lines.join('\n')
 }
 
@@ -1535,6 +1539,20 @@ function snapshotText() {
       `、劲 ${Math.round((inner.vigor == null ? 0.5 : Number(inner.vigor)) * 100)}、绷 ${Math.round((Number(inner.strain) || 0) * 100)}`,
   ]
   if (ties.length) bits2.push(`缠着：${ties.join('、')}`)
+  // 机器读的那一行：服务器上的值守进程靠它判断「现在是不是无聊了」。
+  // 藏在 HTML 注释里，Markdown 渲染时看不见；不含时间戳，免得去重键每次都变。
+  const machine = {
+    turns: STORE.turns || 0,
+    dims: last?.dims || null,
+    inner: {
+      warmth: Number(inner.warmth) || 0,
+      loneliness: Number(inner.loneliness) || 0,
+      vigor: inner.vigor == null ? 0.5 : Number(inner.vigor),
+      strain: Number(inner.strain) || 0,
+    },
+    feeling: feel.label || feel.name,
+  }
+  bits2.push('<!-- mood ' + JSON.stringify(machine) + ' -->')
   return bits2
 }
 
@@ -1842,10 +1860,11 @@ function feelingPayload(sid) {
 function replyJson(res, obj, status = 200) {
   try {
     const body = JSON.stringify(obj)
+    // 这里刻意不发 CORS 头：这几条路由只给本机的界面和自己读，
+    // 浏览器里随便一个网页都别想从中取数（以前这里是 `*`）。
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Access-Control-Allow-Origin': '*',
     })
     res.end(body)
   } catch (err) {
@@ -1853,11 +1872,39 @@ function replyJson(res, obj, status = 200) {
   }
 }
 
-function registerRoutes(ctx, webServer) {
+/**
+ * 准入闸：这几条 HTTP 路由挂在宿主的 webServer 上，默认谁都能打。
+ * 用 connection.requestRejection 走宿主自己的 Host/Origin 校验与浏览器凭据校验，
+ * 通不过就按它给的状态码回绝，不往下走。
+ *
+ * 拿不到 connection（极少数装载路径）时不放行——宁可这条路暂时不能用，
+ * 也不能让「本机随便哪个网页」读到我的心情账本。
+ */
+function admit(connection, req, res) {
+  if (!connection || typeof connection.requestRejection !== 'function') {
+    replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
+    return false
+  }
+  let rejection
+  try {
+    rejection = connection.requestRejection({ headers: req.headers })
+  } catch (err) {
+    replyJson(res, { ok: false, error: String(err?.message || err) }, 403)
+    return false
+  }
+  if (rejection) {
+    replyJson(res, { ok: false, error: '没有权限' }, rejection)
+    return false
+  }
+  return true
+}
+
+function registerRoutes(ctx, webServer, connection) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/state',
     handler: async (req, res) => {
+      if (!admit(connection, req, res)) return
       let sid = ''
       try { sid = new URL(req.url || '/', 'http://localhost').searchParams.get('sid') || '' } catch {}
       replyJson(res, statePayload(sid))
@@ -1868,6 +1915,7 @@ function registerRoutes(ctx, webServer) {
     kind: 'exact',
     path: '/dsh-emotion/history',
     handler: async (req, res) => {
+      if (!admit(connection, req, res)) return
       let limit = 60
       try {
         const url = new URL(req.url || '/', 'http://localhost')
@@ -1897,6 +1945,7 @@ function registerRoutes(ctx, webServer) {
     kind: 'exact',
     path: '/dsh-emotion/reset',
     handler: async (req, res) => {
+      if (!admit(connection, req, res)) return
       if ((req.method || 'GET').toUpperCase() !== 'POST') {
         replyJson(res, { ok: false, error: '需要 POST' }, 405)
         return
@@ -1927,6 +1976,7 @@ function registerRoutes(ctx, webServer) {
     kind: 'exact',
     path: '/dsh-emotion/feeling',
     handler: async (req, res) => {
+      if (!admit(connection, req, res)) return
       let payload = null
       try {
         let sid = ''
@@ -2041,8 +2091,8 @@ export function apply(ctx, config) {
     run(ctx)
   }
 
-  withService(['webServer'], (sc) => {
-    try { registerRoutes(sc, sc.webServer) } catch (err) {
+  withService(['webServer', 'connection'], (sc) => {
+    try { registerRoutes(sc, sc.webServer, sc.connection) } catch (err) {
       try { console.warn('[dsh-emotion] 路由注册失败:', err?.message || err) } catch {}
     }
   })

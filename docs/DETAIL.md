@@ -629,6 +629,38 @@ for (const key of ['affect', 'history', 'last', 'turns']) {
 **一个顺带的好处**：`innerOnlyTick()` 改成遍历所有槽各退各的外部残量
 （`last.ext` 按 40 分钟半衰），换对话不会让别的对话的残量冻住。
 
+### 13.3 HTTP 路由要过宿主的准入闸
+
+0.7.0 及以前，`/dsh-emotion/*` 这四条路由是「谁打都回」：不带凭据、不回 401，
+还发了 `Access-Control-Allow-Origin: *`。意思是你浏览器里开着的任何一个网页，
+都能从这台机器上读走心情账本，甚至 POST 一个 `/reset` 把它清掉。
+
+0.7.1 起每条路由开头都走一遍：
+
+```js
+function admit(connection, req, res) {
+  if (!connection || typeof connection.requestRejection !== 'function') {
+    replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
+    return false
+  }
+  const rejection = connection.requestRejection({ headers: req.headers })
+  if (rejection) { replyJson(res, { ok: false, error: '没有权限' }, rejection); return false }
+  return true
+}
+```
+
+- `connection.requestRejection()` 是宿主自己的校验：Host / Origin 对不对、浏览器有没有带上
+  签名凭据。返回值是 `401 | 403 | undefined`，`undefined` 才放行。
+- 「拿不到 connection」时**不放行**，回 403。宁可这条路暂时不能用，也不降级成谁都能读。
+- 同时删掉了 `Access-Control-Allow-Origin: *`。同源 `fetch`（面板自己）不受影响：
+  浏览器对自己的 index 请求已经拿到了 DSH 的凭据 cookie，请求会带着它一起过来。
+- 代价：插件多声明一个 `connection` 依赖。这个服务在 0.2.2 就已经有了，
+  所以没有硬性限定 `engines.dsh`——限了反而会让还停在 0.2.2 的人装不上。
+  真拿不到服务时，上面那条会回 403，不会悄悄降级成谁都能读。
+
+验证方式（真机）：不带 `Origin` → 401；带外站 `Origin: https://evil.example.com` → 403。
+这两条能过，说明闸真的合上了。
+
 ---
 
 ## 十四、调参速查
