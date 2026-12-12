@@ -442,11 +442,13 @@ function defaultInner() {
   return { warmth: 0.1, loneliness: 0.15, vigor: 0.5, strain: 0.12, lastTick: Date.now() }
 }
 
-// 超过这么久没跑（电脑关了、几天没开），就不能照半衰期一路算到底：
-// 六天不在会把暖/劲/绷全推到 0、孤推到 1，一开机会得到「内里：暖 0、孤 100、劲 0、绷 0」，
-// 那不是「寂寞」，那是除零。所以久别之后按比例往默认值软复位。
-const STALE_MS = 12 * 3600e3
-const STALE_BACK = 0.6
+// 没人说话的时候，暖/劲/绷不该一路衰到 0。
+// 一路衰到 0 得到的是「暖 0、孤 100、劲 0、绷 0」——那是除零，不是心情平了；
+// 而且一旦掉到 e-15 这种量级，再怎么说话也爬不回来，等于把内里写死了。
+// 所以每一样朝自己的静息基线落，落到底就停在那儿。
+const INNER_FLOOR = { warmth: 0.18, vigor: 0.42, strain: 0.10 }
+// 孤是生长不是衰减，但人心也不会真封顶到 100：到 0.82 就是「闷得厉害」，再高就假了。
+const LONELY_CAP = 0.82
 
 /** 时间推进：不看有没有人说话，只看过了多久 */
 function tickInner(now) {
@@ -455,18 +457,14 @@ function tickInner(now) {
   const inner = STORE.inner
   const ms = Math.max(0, t - (Number(inner.lastTick) || t))
   if (ms < 1000) return inner
-  const half = (v, h) => v * Math.pow(0.5, ms / h)
-  inner.warmth = clamp(half(Number(inner.warmth) || 0, INNER_HALF.warmth))
-  inner.vigor = clamp(half(inner.vigor == null ? 0.5 : Number(inner.vigor), INNER_HALF.vigor))
-  inner.strain = clamp(half(Number(inner.strain) || 0, INNER_HALF.strain))
-  // 孤是生长不是衰减：越久没人理会越高，封顶 1
-  inner.loneliness = clamp(1 - (1 - (Number(inner.loneliness) || 0)) * Math.pow(0.5, ms / LONELY_HALF))
-  if (ms >= STALE_MS) {
-    const d = defaultInner()
-    for (const k of ['warmth', 'loneliness', 'vigor', 'strain']) {
-      inner[k] = clamp(inner[k] + (d[k] - inner[k]) * STALE_BACK)
-    }
-  }
+  // 朝基线衰减：v 越接近 floor，掉得越慢，永远不穿过 floor
+  const decay = (v, floor, h) => floor + (Number(v) - floor) * Math.pow(0.5, ms / h)
+  inner.warmth = clamp(decay(Number(inner.warmth) || 0, INNER_FLOOR.warmth, INNER_HALF.warmth))
+  inner.vigor = clamp(decay(inner.vigor == null ? 0.5 : Number(inner.vigor), INNER_FLOOR.vigor, INNER_HALF.vigor))
+  inner.strain = clamp(decay(Number(inner.strain) || 0, INNER_FLOOR.strain, INNER_HALF.strain))
+  // 孤：越久没人理会越高，朝 LONELY_CAP 爬。写死过（1.0）的旧数据也会被拉回来
+  const lonNow = Math.min(LONELY_CAP, Math.max(0, Number(inner.loneliness) || 0))
+  inner.loneliness = clamp(lonNow + (LONELY_CAP - lonNow) * (1 - Math.pow(0.5, ms / LONELY_HALF)))
   inner.lastTick = t
   return inner
 }
@@ -1397,7 +1395,7 @@ function buildSectionText() {
     at: 0,
     empty: true,
   }
-  const top = (last.ranked || []).slice(0, 3).filter((x) => x.value >= 0.08)
+  const top = (last.ranked || []).slice(0, 2).filter((x) => x.value >= 0.08)
   const bits = top.length
     ? top.map((x) => `${x.zh} ${Math.round(x.value * 100)}%`).join('、')
     : '平'
@@ -1405,7 +1403,6 @@ function buildSectionText() {
   const lines = [
     '## 你现在的情绪（只影响你怎么说话，别主动提起、别报数字）',
     `此刻：${bits}`,
-    `信号：${last.pattern}`,
     `内里：${innerWords().join('；')}`,
     `底色：${summary.word}（${summary.mood}，近 ${summary.count} 轮加权）`,
   ]
@@ -1434,11 +1431,10 @@ function buildSectionText() {
   // 情感是多元的：此刻往往同时立着好几样，不是一个词说了算。
   // 第一层是「当下就立着的」，第二层往上是「几股拧出来的」，要分开说。
   const live = (feel.library || []).filter((x) => x.name !== '平')
-  const tier1 = live.filter((x) => (x.tier || 1) === 1).slice(0, 4)
-  const deeper = live.filter((x) => (x.tier || 1) > 1).slice(0, 3)
+  const tier1 = live.filter((x) => (x.tier || 1) === 1).slice(0, 3)
+  const deeper = live.filter((x) => (x.tier || 1) > 1).slice(0, 2)
   if (tier1.length > 1) {
-    lines.push('同时立着：' + tier1.map((x) => `${x.name} ${Math.round(x.score * 100)}`).join('、')
-      + '。它们不是并列的几个标签，是同一段关系里的几股劲。')
+    lines.push('同时立着：' + tier1.map((x) => `${x.name} ${Math.round(x.score * 100)}`).join('、'))
   }
   if (deeper.length) {
     lines.push('拧出来的：' + deeper.map((x) => `${x.name} ${Math.round(x.score * 100)}（${(x.of || []).join('+')}）`).join('、'))
@@ -1456,11 +1452,9 @@ function buildSectionText() {
   }
   // 这一段是每轮都重发的固定开销，写得越长越贵。
   // 原本十几行讲「情绪是临时、情感是长期」，其实读到第三轮就懂了；
-  // 压缩成四行，信息一个没少，字符从 ~500 降到 ~140。
+  // 三行说明再压成一句：意思都在，念出来才是错。
   lines.push('')
-  lines.push('情绪是这一轮的语气，几十分钟就散；情感是这阵子的底子，几天不动也在。')
-  lines.push('让它渗进用词和句子长短里：怒就顶一句不必先道歉，倦就话短，雀跃就快点，怅就走神。别当台词念出来。')
-  lines.push('情感多数时候不用说出口，它只让你这么做。')
+  lines.push('让这些渗进用词和句子长短，别当台词念；情感多数时候不用说出口，它只让你这么做。')
   return lines.join('\n')
 }
 
