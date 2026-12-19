@@ -202,7 +202,7 @@ plugin_manager install_bundle target=<本目录绝对路径>
 
 或者直接在 DSH 的插件市场里装。
 
-依赖：DSH `>=0.2.2-rc.1`、Node `>=22.13.0`。无外部 npm 依赖。
+依赖：DSH `>=0.2.2-rc.1`（0.2.x 与 0.3.0+ 的 HTTP 路由鉴权都适配了）、Node `>=22.13.0`。无外部 npm 依赖。
 
 ---
 
@@ -242,10 +242,12 @@ plugin_manager install_bundle target=<本目录绝对路径>
 | `GET /dsh-emotion/feeling` | **情感统计端口**：此刻的情感 + 分段 + 趋势 + 同时立着的 + 长到哪一步 |
 | `POST /dsh-emotion/reset` | 清空账本与历史（调试用） |
 
-**这几条路由是要过准入的。** 它们挂在 DSH 的 `webServer` 上，默认谁都能打；插件用宿主的
-`connection.requestRejection()` 走一遍 DSH 自己的 Host / Origin 校验和浏览器凭据校验，
-通不过就按它给的状态码回绝（通常是 401 或 403），也不发 CORS 头。
-所以面板里同源的 `fetch` 能过，浏览器里随便一个网页打过来过不去——
+**这几条路由是要过准入的。** 它们挂在 DSH 的 `webServer` 上，每条都声明了 `auth: 'required'`：
+
+- **DSH 0.3.0 起**（包括 0.3.0-rc.4）：宿主在进 handler 之前就按这个策略验过 Host / Origin 与浏览器凭据，通不过回 401 或 403，请求根本到不了插件；
+- **旧版 DSH（0.2.x）** 不认这个字段，插件再用宿主的 `connection.requestRejection()` 验一遍同样的东西，通不过就按它给的状态码回绝。
+
+两边都不发 CORS 头。所以面板里同源的 `fetch` 能过，浏览器里随便一个网页打过来过不去——
 免得你开着别的页面，那边就能读到这台机器上的心情账本。
 需要 `connection` 服务（DSH 自带）；拿不到时路由直接回 403，不降级放行。
 

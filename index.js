@@ -1868,14 +1868,26 @@ function replyJson(res, obj, status = 200) {
 
 /**
  * 准入闸：这几条 HTTP 路由挂在宿主的 webServer 上，默认谁都能打。
- * 用 connection.requestRejection 走宿主自己的 Host/Origin 校验与浏览器凭据校验，
- * 通不过就按它给的状态码回绝，不往下走。
+ * 走宿主自己的 Host/Origin 校验与浏览器凭据校验，通不过就按它给的状态码回绝。
+ *
+ * DSH 0.3.0 起改成了 connection.admit(request)：返回 { peer } 放行，
+ * 或 { rejection: 401|403|503 } 回绝；旧版的 connection.requestRejection
+ * 在新宿主上已经没有了，保留它只为了还能在老版本 DSH 上跑。
  *
  * 拿不到 connection（极少数装载路径）时不放行——宁可这条路暂时不能用，
  * 也不能让「本机随便哪个网页」读到我的心情账本。
  */
 function admit(connection, req, res) {
-  if (!connection || typeof connection.requestRejection !== 'function') {
+  if (!connection) {
+    replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
+    return false
+  }
+  if (typeof connection.admit === 'function') {
+    // 新版 webServer 在进 handler 前已经按路由的 auth 策略（上面写死的 required）
+    // 验过浏览器凭据和 Host/Origin，没通过的请求根本走不到这里，不用再拦一次。
+    return true
+  }
+  if (typeof connection.requestRejection !== 'function') {
     replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
     return false
   }
@@ -1897,6 +1909,7 @@ function registerRoutes(ctx, webServer, connection) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/state',
+    auth: 'required',
     handler: async (req, res) => {
       if (!admit(connection, req, res)) return
       let sid = ''
@@ -1908,6 +1921,7 @@ function registerRoutes(ctx, webServer, connection) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/history',
+    auth: 'required',
     handler: async (req, res) => {
       if (!admit(connection, req, res)) return
       let limit = 60
@@ -1938,6 +1952,7 @@ function registerRoutes(ctx, webServer, connection) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/reset',
+    auth: 'required',
     handler: async (req, res) => {
       if (!admit(connection, req, res)) return
       if ((req.method || 'GET').toUpperCase() !== 'POST') {
@@ -1969,6 +1984,7 @@ function registerRoutes(ctx, webServer, connection) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/dsh-emotion/feeling',
+    auth: 'required',
     handler: async (req, res) => {
       if (!admit(connection, req, res)) return
       let payload = null
@@ -2291,4 +2307,3 @@ export function apply(ctx, config) {
     console.log(`[dsh-emotion] 已装载：${slotCount} 段对话各自的情绪，当前这段账本 ${Object.keys(STORE.affect).length} 个刺激、历史 ${STORE.history.length} 轮`)
   } catch {}
 }
-

@@ -668,22 +668,48 @@ for (const key of ['affect', 'history', 'last', 'turns']) {
 还发了 `Access-Control-Allow-Origin: *`。意思是你浏览器里开着的任何一个网页，
 都能从这台机器上读走心情账本，甚至 POST 一个 `/reset` 把它清掉。
 
-0.7.1 起每条路由开头都走一遍：
+0.7.1 起每条路由开头都走一遍宿主的准入检查；0.8.1 起同时适配两代宿主：
 
 ```js
 function admit(connection, req, res) {
-  if (!connection || typeof connection.requestRejection !== 'function') {
+  if (!connection) {
     replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
     return false
   }
-  const rejection = connection.requestRejection({ headers: req.headers })
-  if (rejection) { replyJson(res, { ok: false, error: '没有权限' }, rejection); return false }
+  if (typeof connection.admit === 'function') {
+    // 新版 webServer 在进 handler 前已经按路由的 auth 策略（上面写死的 required）
+    // 验过浏览器凭据和 Host/Origin，没通过的请求根本走不到这里，不用再拦一次。
+    return true
+  }
+  if (typeof connection.requestRejection !== 'function') {
+    replyJson(res, { ok: false, error: '这个环境里拿不到 connection，路由不解锁' }, 403)
+    return false
+  }
+  let rejection
+  try {
+    rejection = connection.requestRejection({ headers: req.headers })
+  } catch (err) {
+    replyJson(res, { ok: false, error: String(err?.message || err) }, 403)
+    return false
+  }
+  if (rejection) {
+    replyJson(res, { ok: false, error: '没有权限' }, rejection)
+    return false
+  }
   return true
 }
 ```
 
-- `connection.requestRejection()` 是宿主自己的校验：Host / Origin 对不对、浏览器有没有带上
-  签名凭据。返回值是 `401 | 403 | undefined`，`undefined` 才放行。
+- **DSH 0.2.x**：`connection.requestRejection()` 是宿主自己的校验：Host / Origin 对不对、浏览器有没有带上
+  签名凭据。返回值是 `401 | 403 | undefined`，`undefined` 才放行。四条路由的 `webServer.register({...})`
+  从 0.8.1 起还显式带了 `auth: 'required'`，旧宿主不认这个字段，照旧走上面这个分支。
+- **DSH 0.3.0 起**（包括 0.3.0-rc.4）：`connection.requestRejection()` 被移除了，宿主的准入改在
+  `webServer.register` 的 `auth` 策略上做——新版不写默认就是 `required`，这里显式写死。
+  没通过的请求在进 handler 之前就被宿主回掉，所以 `admit()` 见到 `connection.admit` 就直接放行；
+  新版的 `connection.admit()` 不该在 handler 里重复调用。
+- 不走新版分支的话，旧代码会把「新 connection 上没有 `requestRejection`」误判成
+  「拿不到 connection」，四条路由一律 403；前端又静默吞掉错误，升级到 0.3.0-rc.4 后
+  情绪条就会显示全 0、「还没起来」。
 - 「拿不到 connection」时**不放行**，回 403。宁可这条路暂时不能用，也不降级成谁都能读。
 - 同时删掉了 `Access-Control-Allow-Origin: *`。同源 `fetch`（面板自己）不受影响：
   浏览器对自己的 index 请求已经拿到了 DSH 的凭据 cookie，请求会带着它一起过来。
@@ -691,8 +717,11 @@ function admit(connection, req, res) {
   所以没有硬性限定 `engines.dsh`——限了反而会让还停在 0.2.2 的人装不上。
   真拿不到服务时，上面那条会回 403，不会悄悄降级成谁都能读。
 
-验证方式（真机）：不带 `Origin` → 401；带外站 `Origin: https://evil.example.com` → 403。
-这两条能过，说明闸真的合上了。
+验证方式（真机）：
+
+- DSH 0.2.2-rc.5 + 0.7.1：不带 `Origin` → 401；带外站 `Origin: https://evil.example.com` → 403。
+- DSH 0.3.0-rc.4 + 0.8.1：不带凭据 → 401；带外站 `Origin: https://evil.example.com` → 403；
+  同源面板照常读到数据，情绪条显示正常。
 
 ---
 
